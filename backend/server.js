@@ -971,13 +971,7 @@ app.get("/api/program-leader/group-reports", authMiddleware, async (req, res) =>
   if (req.user.role !== "PL") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] PL fetching group reports")
-    const groupReports = await GroupReport.find({ submittedToProgramLeader: true })
-      .sort({ submittedAt: -1 })
-      .populate('reports')
-      .populate('monitoring')
-      .populate('challenges')
-      .populate('weeklyReports')
-      .populate('studentRatings')
+    const groupReports = await GroupReport.find({ submittedToProgramLeader: true }).sort({ submittedAt: -1 })
     
     console.log("[v1] Found group reports:", groupReports.length)
     res.json({ success: true, data: groupReports })
@@ -1099,8 +1093,8 @@ app.get("/api/health", (req, res) => {
   })
 })
 
-// 404 handler
-app.use("*", (req, res) => {
+// Fixed 404 handler - removed the problematic wildcard route
+app.use((req, res) => {
   res.status(404).json({ error: "Endpoint not found" })
 })
 
