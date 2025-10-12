@@ -10,23 +10,40 @@ const app = express()
 // Enhanced CORS configuration
 app.use(cors({
   origin: process.env.CLIENT_URL || "http://localhost:3000",
-  credentials: true
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
 }))
+
 app.use(express.json())
 
 // MongoDB Atlas Connection with enhanced options
-mongoose
-  .connect(process.env.MONGO_URI || "mongodb://127.0.0.1:27017/faculty_reporting", {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-    retryWrites: true,
-    w: 'majority'
-  })
-  .then(() => console.log("✅ MongoDB Atlas Connected Successfully"))
-  .catch((err) => {
-    console.error("❌ MongoDB Connection Error:", err.message)
-    process.exit(1)
-  })
+const mongoURI = process.env.MONGO_URI || `mongodb+srv://${process.env.MONGODB_USERNAME}:${process.env.MONGODB_PASSWORD}@${process.env.MONGODB_CLUSTER}/${process.env.MONGODB_DBNAME}?retryWrites=true&w=majority`
+
+console.log("🔗 Attempting to connect to MongoDB Atlas...")
+
+// Enhanced MongoDB connection with better error handling
+mongoose.connect(mongoURI, {
+  useNewUrlParser: true,
+  useUnifiedTopology: true,
+  retryWrites: true,
+  w: 'majority',
+  serverSelectionTimeoutMS: 5000,
+  socketTimeoutMS: 45000,
+})
+.then(() => {
+  console.log("✅ MongoDB Atlas Connected Successfully")
+  console.log(`📊 Database: ${process.env.MONGODB_DBNAME || 'Not specified'}`)
+})
+.catch((err) => {
+  console.error("❌ MongoDB Connection Error:", err.message)
+  console.log("💡 Troubleshooting tips:")
+  console.log("1. Check your MongoDB Atlas credentials in .env file")
+  console.log("2. Verify your IP is whitelisted in MongoDB Atlas")
+  console.log("3. Check your cluster is running")
+  console.log("4. Verify network connectivity")
+  process.exit(1)
+})
 
 // MongoDB connection event handlers
 mongoose.connection.on('connected', () => {
@@ -38,7 +55,15 @@ mongoose.connection.on('error', (err) => {
 })
 
 mongoose.connection.on('disconnected', () => {
-  console.log('📊 Mongoose disconnected')
+  console.log('📊 Mongoose disconnected from MongoDB Atlas')
+  console.log('🔄 Attempting to reconnect...')
+})
+
+// Handle application termination
+process.on('SIGINT', async () => {
+  await mongoose.connection.close()
+  console.log('📊 MongoDB connection closed through app termination')
+  process.exit(0)
 })
 
 // Enhanced Database Schemas with validation
@@ -378,7 +403,7 @@ const timetableSchema = new mongoose.Schema({
   }
 })
 
-// Create Models
+// Create Models with enhanced indexing
 const User = mongoose.model("User", userSchema)
 const Monitoring = mongoose.model("Monitoring", monitoringSchema)
 const Rating = mongoose.model("Rating", ratingSchema)
@@ -387,6 +412,11 @@ const WeeklyReport = mongoose.model("WeeklyReport", weeklyReportSchema)
 const AcademicReport = mongoose.model("AcademicReport", academicReportSchema)
 const GroupReport = mongoose.model("GroupReport", groupReportSchema)
 const Timetable = mongoose.model("Timetable", timetableSchema)
+
+// Create indexes for better performance
+User.createIndexes()
+Rating.createIndexes()
+Timetable.createIndexes()
 
 // Enhanced Auth Middleware
 const authMiddleware = (req, res, next) => {
@@ -411,8 +441,19 @@ const authMiddleware = (req, res, next) => {
   }
 }
 
+// Database connection check middleware
+const dbCheckMiddleware = (req, res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ 
+      error: "Database connection unavailable", 
+      readyState: mongoose.connection.readyState 
+    })
+  }
+  next()
+}
+
 // Enhanced Auth Routes
-app.get("/api/auth/me", authMiddleware, async (req, res) => {
+app.get("/api/auth/me", authMiddleware, dbCheckMiddleware, async (req, res) => {
   try {
     console.log("[v1] /api/auth/me - User ID:", req.user.id)
     const user = await User.findById(req.user.id).select("-password")
@@ -429,7 +470,7 @@ app.get("/api/auth/me", authMiddleware, async (req, res) => {
   }
 })
 
-app.post("/api/register", async (req, res) => {
+app.post("/api/register", dbCheckMiddleware, async (req, res) => {
   const { username, email, password, role, name, program, year } = req.body
 
   console.log("[v1] Register attempt:", { username, email, role, name, program, year })
@@ -503,7 +544,7 @@ app.post("/api/register", async (req, res) => {
   }
 })
 
-app.post("/api/login", async (req, res) => {
+app.post("/api/login", dbCheckMiddleware, async (req, res) => {
   const { email, password } = req.body
 
   console.log("[v1] Login attempt:", email)
@@ -571,7 +612,7 @@ app.post("/api/login", async (req, res) => {
 })
 
 // Enhanced Student Routes
-app.get("/api/student/timetables", authMiddleware, async (req, res) => {
+app.get("/api/student/timetables", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Student") {
     console.log("[v1] Access denied - not a student:", req.user.role)
     return res.status(403).json({ error: "Access denied" })
@@ -597,7 +638,7 @@ app.get("/api/student/timetables", authMiddleware, async (req, res) => {
   }
 })
 
-app.get("/api/student/timetable-programs", authMiddleware, async (req, res) => {
+app.get("/api/student/timetable-programs", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Student") return res.status(403).json({ error: "Access denied" })
   try {
     const programs = await Timetable.find({ isActive: true }).distinct("program")
@@ -614,7 +655,7 @@ app.get("/api/student/timetable-programs", authMiddleware, async (req, res) => {
   }
 })
 
-app.get("/api/student/my-timetable", authMiddleware, async (req, res) => {
+app.get("/api/student/my-timetable", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Student") return res.status(403).json({ error: "Access denied" })
   try {
     const student = await User.findById(req.user.id)
@@ -636,7 +677,7 @@ app.get("/api/student/my-timetable", authMiddleware, async (req, res) => {
   }
 })
 
-app.put("/api/student/update-program", authMiddleware, async (req, res) => {
+app.put("/api/student/update-program", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Student") return res.status(403).json({ error: "Access denied" })
   try {
     const { program, year } = req.body
@@ -654,7 +695,7 @@ app.put("/api/student/update-program", authMiddleware, async (req, res) => {
   }
 })
 
-app.get("/api/student/my-ratings", authMiddleware, async (req, res) => {
+app.get("/api/student/my-ratings", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Student") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] Fetching ratings for student:", req.user.id)
@@ -670,7 +711,7 @@ app.get("/api/student/my-ratings", authMiddleware, async (req, res) => {
   }
 })
 
-app.post("/api/student/challenges", authMiddleware, async (req, res) => {
+app.post("/api/student/challenges", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Student") return res.status(403).json({ error: "Access denied" })
   try {
     const { issue, description, program } = req.body
@@ -698,7 +739,7 @@ app.post("/api/student/challenges", authMiddleware, async (req, res) => {
   }
 })
 
-app.post("/api/student/lecturer-ratings", authMiddleware, async (req, res) => {
+app.post("/api/student/lecturer-ratings", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Student") return res.status(403).json({ error: "Access denied" })
   try {
     const { lecturerId, lecturerName, rating, feedback, program, module } = req.body
@@ -730,7 +771,7 @@ app.post("/api/student/lecturer-ratings", authMiddleware, async (req, res) => {
 })
 
 // Enhanced Lecturer Routes
-app.post("/api/lecturer/monitoring", authMiddleware, async (req, res) => {
+app.post("/api/lecturer/monitoring", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Lecturer") return res.status(403).json({ error: "Access denied" })
   try {
     const { studentBehavior, attendanceNotes, program } = req.body
@@ -757,7 +798,7 @@ app.post("/api/lecturer/monitoring", authMiddleware, async (req, res) => {
   }
 })
 
-app.post("/api/lecturer/ratings", authMiddleware, async (req, res) => {
+app.post("/api/lecturer/ratings", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Lecturer") return res.status(403).json({ error: "Access denied" })
   try {
     const { studentId, studentName, performanceRating, comments, program, module } = req.body
@@ -788,7 +829,7 @@ app.post("/api/lecturer/ratings", authMiddleware, async (req, res) => {
   }
 })
 
-app.post("/api/lecturer/challenges", authMiddleware, async (req, res) => {
+app.post("/api/lecturer/challenges", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Lecturer") return res.status(403).json({ error: "Access denied" })
   try {
     const { issue, description, program } = req.body
@@ -816,7 +857,7 @@ app.post("/api/lecturer/challenges", authMiddleware, async (req, res) => {
   }
 })
 
-app.post("/api/lecturer/weekly-reports", authMiddleware, async (req, res) => {
+app.post("/api/lecturer/weekly-reports", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "Lecturer") return res.status(403).json({ error: "Access denied" })
   try {
     const { reportData, week, program } = req.body
@@ -844,7 +885,7 @@ app.post("/api/lecturer/weekly-reports", authMiddleware, async (req, res) => {
 })
 
 // Enhanced Principal Lecturer Routes
-app.get("/api/principal-lecturer/reports", authMiddleware, async (req, res) => {
+app.get("/api/principal-lecturer/reports", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PRL") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] PRL fetching all reports")
@@ -871,7 +912,7 @@ app.get("/api/principal-lecturer/reports", authMiddleware, async (req, res) => {
   }
 })
 
-app.get("/api/principal-lecturer/comprehensive-reports", authMiddleware, async (req, res) => {
+app.get("/api/principal-lecturer/comprehensive-reports", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PRL") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] PRL fetching comprehensive reports for group submission")
@@ -917,7 +958,7 @@ app.get("/api/principal-lecturer/comprehensive-reports", authMiddleware, async (
   }
 })
 
-app.post("/api/principal-lecturer/academic-reports", authMiddleware, async (req, res) => {
+app.post("/api/principal-lecturer/academic-reports", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PRL") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] PRL saving academic reports")
@@ -935,7 +976,7 @@ app.post("/api/principal-lecturer/academic-reports", authMiddleware, async (req,
   }
 })
 
-app.post("/api/principal-lecturer/submit-group-reports", authMiddleware, async (req, res) => {
+app.post("/api/principal-lecturer/submit-group-reports", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PRL") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] PRL submitting comprehensive group reports to PL")
@@ -967,7 +1008,7 @@ app.post("/api/principal-lecturer/submit-group-reports", authMiddleware, async (
 })
 
 // Enhanced Program Leader Routes
-app.get("/api/program-leader/group-reports", authMiddleware, async (req, res) => {
+app.get("/api/program-leader/group-reports", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PL") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] PL fetching group reports")
@@ -981,7 +1022,7 @@ app.get("/api/program-leader/group-reports", authMiddleware, async (req, res) =>
   }
 })
 
-app.post("/api/program-leader/timetables", authMiddleware, async (req, res) => {
+app.post("/api/program-leader/timetables", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PL") return res.status(403).json({ error: "Access denied" })
   try {
     const { program, year, timetable, semester } = req.body
@@ -1042,7 +1083,7 @@ app.post("/api/program-leader/timetables", authMiddleware, async (req, res) => {
   }
 })
 
-app.get("/api/program-leader/timetables", authMiddleware, async (req, res) => {
+app.get("/api/program-leader/timetables", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PL") return res.status(403).json({ error: "Access denied" })
   try {
     console.log("[v1] PL fetching timetables")
@@ -1055,7 +1096,7 @@ app.get("/api/program-leader/timetables", authMiddleware, async (req, res) => {
   }
 })
 
-app.get("/api/program-leader/active-timetables", authMiddleware, async (req, res) => {
+app.get("/api/program-leader/active-timetables", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PL") return res.status(403).json({ error: "Access denied" })
   try {
     const activeTimetables = await Timetable.find({ isActive: true }).sort({ program: 1, year: 1 })
@@ -1066,7 +1107,7 @@ app.get("/api/program-leader/active-timetables", authMiddleware, async (req, res
   }
 })
 
-app.get("/api/program-leader/students", authMiddleware, async (req, res) => {
+app.get("/api/program-leader/students", authMiddleware, dbCheckMiddleware, async (req, res) => {
   if (req.user.role !== "PL") return res.status(403).json({ error: "Access denied" })
   try {
     const { program, year } = req.query
@@ -1083,17 +1124,51 @@ app.get("/api/program-leader/students", authMiddleware, async (req, res) => {
   }
 })
 
-// Health check endpoint
-app.get("/api/health", (req, res) => {
+// Enhanced Health check endpoint
+app.get("/api/health", async (req, res) => {
+  const dbStatus = mongoose.connection.readyState;
+  const dbStatusText = {
+    0: 'disconnected',
+    1: 'connected',
+    2: 'connecting',
+    3: 'disconnecting'
+  }[dbStatus] || 'unknown';
+
   res.json({ 
     success: true, 
     message: "Server is running", 
     timestamp: new Date().toISOString(),
-    environment: process.env.NODE_ENV || 'development'
+    environment: process.env.NODE_ENV || 'development',
+    database: {
+      status: dbStatusText,
+      readyState: dbStatus,
+      connected: dbStatus === 1
+    },
+    memory: process.memoryUsage(),
+    uptime: process.uptime()
   })
 })
 
-// Fixed 404 handler - removed the problematic wildcard route
+// Database status endpoint
+app.get("/api/db-status", (req, res) => {
+  const dbStatus = mongoose.connection.readyState;
+  const statusText = {
+    0: 'disconnected',
+    1: 'connected', 
+    2: 'connecting',
+    3: 'disconnecting'
+  }[dbStatus] || 'unknown';
+
+  res.json({
+    status: statusText,
+    readyState: dbStatus,
+    connected: dbStatus === 1,
+    host: mongoose.connection.host,
+    name: mongoose.connection.name
+  })
+})
+
+// Fixed 404 handler
 app.use((req, res) => {
   res.status(404).json({ error: "Endpoint not found" })
 })
@@ -1105,4 +1180,14 @@ app.use((err, req, res, next) => {
 })
 
 const PORT = process.env.PORT || 5000
-app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`))
+
+// Start server only if MongoDB connection is successful
+mongoose.connection.once('open', () => {
+  app.listen(PORT, () => {
+    console.log(`🚀 Server running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`)
+    console.log(`🌐 Client URL: ${process.env.CLIENT_URL || 'http://localhost:3000'}`)
+    console.log(`📊 Database: ${process.env.MONGODB_DBNAME || 'Not specified'}`)
+  })
+})
+
+module.exports = app
